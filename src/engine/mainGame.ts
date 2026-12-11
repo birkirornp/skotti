@@ -64,6 +64,21 @@ export function canPickUpPile(state: GameState, playerIndex: number): boolean {
   return state.mainGame.activePile.length > 0;
 }
 
+/**
+ * Returns true when it is `playerIndex`'s turn in Phase 2 and they are the final player
+ * in the current circle (meaning playing any legal card will trigger "An End" and discard the pile).
+ */
+export function isEndPlayerTurn(state: GameState, playerIndex: number): boolean {
+  if (state.phase !== 'mainGame' || !state.mainGame) {
+    return false;
+  }
+  const { currentPlayerIndex, activePile, roundActivePlayerCount } = state.mainGame;
+  if (currentPlayerIndex !== playerIndex) {
+    return false;
+  }
+  return activePile.length > 0 && activePile.length + 1 === roundActivePlayerCount;
+}
+
 function updatePlayer(
   players: readonly Player[],
   index: number,

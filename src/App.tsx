@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { GameAction, GameState, Player } from './engine/types';
+import { GameAction, GameState, MatchState, Player } from './engine/types';
 import {
   applyPreGameAction,
   createInitialGameState,
@@ -11,10 +11,12 @@ import {
   canPickUpPile,
   getCurrentMainGamePlayerIndex,
   getLegalMainGameCards,
+  isEndPlayerTurn,
 } from './engine/mainGame';
 import { chooseBotAction } from './engine/ai';
-import { StartScreen } from './components/StartScreen';
-import { GameSpeed, PhaseBanner } from './components/PhaseBanner';
+import { createMatchState, recordMatchGameResult } from './engine/match';
+import { StartGameSettings, StartScreen } from './components/StartScreen';
+import { GameSpeed, PhaseBanner, SPEED_OPTIONS } from './components/PhaseBanner';
 import { PlayerSeat } from './components/PlayerSeat';
 import { PlayerHand } from './components/PlayerHand';
 import { CenterArena, ResolvedDuelSnapshot } from './components/CenterArena';
@@ -22,15 +24,9 @@ import { ActionLog } from './components/ActionLog';
 import { PhaseTransitionOverlay } from './components/PhaseTransitionOverlay';
 import { GameOverModal } from './components/GameOverModal';
 
-const BOT_DELAY_MS: Record<GameSpeed, number> = {
-  normal: 750,
-  fast: 250,
-};
-
-const DUEL_RESOLVE_DELAY_MS: Record<GameSpeed, number> = {
-  normal: 1050,
-  fast: 350,
-};
+function getSpeedTiming(speed: GameSpeed) {
+  return SPEED_OPTIONS.find((opt) => opt.id === speed) ?? SPEED_OPTIONS[1]!;
+}
 
 function partitionBots(players: readonly Player[]): {
   leftBots: Player[];
@@ -48,91 +44,164 @@ function partitionBots(players: readonly Player[]): {
   };
 }
 
+interface SafeToast {
+  readonly id: number;
+  readonly message: string;
+}
+
 export default function App() {
-  const [playerCount, setPlayerCount] = useState<number>(5);
+  const [settings, setSettings] = useState<StartGameSettings>({
+    playerCount: 5,
+    difficulty: 'normal',
+    matchConfig: { mode: 'single' },
+    playerNames: ['You', 'Bot 1', 'Bot 2', 'Bot 3', 'Bot 4'],
+  });
   const [gameState, setGameState] = useState<GameState | null>(null);
+  const [matchState, setMatchState] = useState<MatchState | null>(null);
   const [speed, setSpeed] = useState<GameSpeed>('normal');
   const [showLog, setShowLog] = useState<boolean>(true);
   const [showPhaseTransition, setShowPhaseTransition] = useState<boolean>(false);
   const [resolvedDuel, setResolvedDuel] = useState<ResolvedDuelSnapshot | null>(null);
   const [roundBanner, setRoundBanner] = useState<string | null>(null);
+  const [safeToast, setSafeToast] = useState<SafeToast | null>(null);
 
-  const startNewGame = useCallback((count: number) => {
-    setPlayerCount(count);
-    setGameState(createInitialGameState({ playerCount: count, humanIndex: 0 }));
+  const startNewMatch = useCallback((nextSettings: StartGameSettings) => {
+    setSettings(nextSettings);
+    const initialGame = createInitialGameState({
+      playerCount: nextSettings.playerCount,
+      humanIndex: 0,
+      dealerIndex: 0,
+      playerNames: nextSettings.playerNames,
+    });
+    const initialMatch = createMatchState(nextSettings.matchConfig, initialGame.players);
+    setGameState(initialGame);
+    setMatchState(initialMatch);
     setShowPhaseTransition(false);
     setResolvedDuel(null);
     setRoundBanner(null);
+    setSafeToast(null);
   }, []);
+
+  const startNextMatchGame = useCallback(() => {
+    if (!matchState) return;
+    const nextDealer = matchState.gamesCompleted % settings.playerCount;
+    const nextGame = createInitialGameState({
+      playerCount: settings.playerCount,
+      humanIndex: 0,
+      dealerIndex: nextDealer,
+      playerNames: settings.playerNames,
+    });
+    setGameState(nextGame);
+    setShowPhaseTransition(false);
+    setResolvedDuel(null);
+    setRoundBanner(null);
+    setSafeToast(null);
+  }, [matchState, settings]);
 
   const returnToStartScreen = useCallback(() => {
     setGameState(null);
+    setMatchState(null);
     setShowPhaseTransition(false);
     setResolvedDuel(null);
     setRoundBanner(null);
+    setSafeToast(null);
   }, []);
 
-  const dispatchAction = useCallback((state: GameState, action: GameAction) => {
-    if (action.type === 'PREGAME_PLAY_CARD') {
-      const duelBefore = state.preGame?.duel;
-      const isDefenderPlay = duelBefore?.turn === 'defender';
-      const defenderCard = isDefenderPlay
-        ? state.players[action.playerIndex]?.hand.find((c) => c.id === action.cardId)
-        : undefined;
+  const recordIfGameOver = useCallback((nextState: GameState) => {
+    if (nextState.phase === 'gameOver' && nextState.gameOver) {
+      const { loserIndex, skottCount } = nextState.gameOver;
+      setMatchState((prevMatch) =>
+        prevMatch && !prevMatch.isMatchOver
+          ? recordMatchGameResult(prevMatch, loserIndex, skottCount)
+          : prevMatch,
+      );
+    }
+  }, []);
 
-      const nextState = applyPreGameAction(state, action);
+  const dispatchAction = useCallback(
+    (state: GameState, action: GameAction) => {
+      if (action.type === 'PREGAME_PLAY_CARD') {
+        const duelBefore = state.preGame?.duel;
+        const isDefenderPlay = duelBefore?.turn === 'defender';
+        const defenderCard = isDefenderPlay
+          ? state.players[action.playerIndex]?.hand.find((c) => c.id === action.cardId)
+          : undefined;
 
-      if (state.phase === 'preGame' && nextState.phase === 'mainGame') {
-        setResolvedDuel(null);
-        setRoundBanner(null);
-        setShowPhaseTransition(true);
-      } else if (
-        isDefenderPlay &&
-        duelBefore &&
-        defenderCard &&
-        nextState.phase === 'preGame' &&
-        nextState.preGame &&
-        !nextState.preGame.duel.isStalemate
-      ) {
-        const newEntries = nextState.log.slice(state.log.length);
-        const outcomeEntry =
-          newEntries.find(
-            (e) =>
-              e.message.includes('wins the duel') || e.message.includes('Stalemate ended'),
-          ) ?? newEntries[newEntries.length - 1];
+        const nextState = applyPreGameAction(state, action);
 
-        setResolvedDuel({
-          attackerIndex: duelBefore.attackerIndex,
-          defenderIndex: duelBefore.defenderIndex,
-          attackerCards: duelBefore.attackerCards,
-          defenderCards: [...duelBefore.defenderCards, defenderCard],
-          summary: outcomeEntry?.message ?? 'Duel resolved',
-        });
-      } else {
-        setResolvedDuel(null);
+        if (state.phase === 'preGame' && nextState.phase === 'mainGame') {
+          setResolvedDuel(null);
+          setRoundBanner(null);
+          setShowPhaseTransition(true);
+        } else if (nextState.phase === 'gameOver') {
+          setResolvedDuel(null);
+          setRoundBanner(null);
+          recordIfGameOver(nextState);
+        } else if (
+          isDefenderPlay &&
+          duelBefore &&
+          defenderCard &&
+          nextState.phase === 'preGame' &&
+          nextState.preGame &&
+          !nextState.preGame.duel.isStalemate
+        ) {
+          const newEntries = nextState.log.slice(state.log.length);
+          const outcomeEntry =
+            newEntries.find(
+              (e) =>
+                e.message.includes('wins the duel') || e.message.includes('Stalemate ended'),
+            ) ?? newEntries[newEntries.length - 1];
+
+          setResolvedDuel({
+            attackerIndex: duelBefore.attackerIndex,
+            defenderIndex: duelBefore.defenderIndex,
+            attackerCards: duelBefore.attackerCards,
+            defenderCards: [...duelBefore.defenderCards, defenderCard],
+            summary: outcomeEntry?.message ?? 'Duel resolved',
+          });
+        } else {
+          setResolvedDuel(null);
+        }
+
+        setGameState(nextState);
+        return;
       }
 
-      setGameState(nextState);
-      return;
-    }
+      const nextState = applyMainGameAction(state, action);
 
-    const nextState = applyMainGameAction(state, action);
-    if (
-      state.mainGame &&
-      nextState.mainGame &&
-      nextState.mainGame.roundNumber > state.mainGame.roundNumber
-    ) {
-      const newEntries = nextState.log.slice(state.log.length);
-      const highlight = newEntries.find(
-        (e) => e.message.includes('An end!') || e.message.includes('picks up'),
+      // Detect any player who just emptied their hand and became Safe/Out
+      const newlySafe = nextState.players.find(
+        (p, idx) => p.isOut && !state.players[idx]?.isOut,
       );
-      setRoundBanner(highlight?.message ?? null);
-    } else {
-      setRoundBanner(null);
-    }
+      if (newlySafe) {
+        const remainingActive = nextState.players.filter((p) => !p.isOut).length;
+        setSafeToast({
+          id: Date.now() + newlySafe.index,
+          message: `${newlySafe.name} is out — Safe! (${remainingActive} ${
+            remainingActive === 1 ? 'player' : 'players'
+          } left)`,
+        });
+      }
 
-    setGameState(nextState);
-  }, []);
+      if (
+        state.mainGame &&
+        nextState.mainGame &&
+        nextState.mainGame.roundNumber > state.mainGame.roundNumber
+      ) {
+        const newEntries = nextState.log.slice(state.log.length);
+        const highlight = newEntries.find(
+          (e) => e.message.includes('An end!') || e.message.includes('picks up'),
+        );
+        setRoundBanner(highlight?.message ?? null);
+      } else {
+        setRoundBanner(null);
+      }
+
+      recordIfGameOver(nextState);
+      setGameState(nextState);
+    },
+    [recordIfGameOver],
+  );
 
   const currentActorIndex = useMemo<number | null>(() => {
     if (!gameState) return null;
@@ -141,14 +210,25 @@ export default function App() {
     return null;
   }, [gameState]);
 
+  const speedTiming = getSpeedTiming(speed);
+
+  // Auto-dismiss Safe toast after a few seconds
+  useEffect(() => {
+    if (!safeToast) return;
+    const timer = window.setTimeout(() => {
+      setSafeToast(null);
+    }, 3200);
+    return () => window.clearTimeout(timer);
+  }, [safeToast]);
+
   // Brief pause after a resolved Phase 1 duel so players can see both cards before clearing.
   useEffect(() => {
     if (!resolvedDuel) return;
     const timer = window.setTimeout(() => {
       setResolvedDuel(null);
-    }, DUEL_RESOLVE_DELAY_MS[speed]);
+    }, speedTiming.duelResolveDelayMs);
     return () => window.clearTimeout(timer);
-  }, [resolvedDuel, speed]);
+  }, [resolvedDuel, speedTiming.duelResolveDelayMs]);
 
   // AI bot pacing loop.
   useEffect(() => {
@@ -159,12 +239,20 @@ export default function App() {
     if (!actor || actor.isHuman) return;
 
     const timer = window.setTimeout(() => {
-      const botAction = chooseBotAction(gameState, currentActorIndex);
+      const botAction = chooseBotAction(gameState, currentActorIndex, settings.difficulty);
       dispatchAction(gameState, botAction);
-    }, BOT_DELAY_MS[speed]);
+    }, speedTiming.botDelayMs);
 
     return () => window.clearTimeout(timer);
-  }, [gameState, currentActorIndex, showPhaseTransition, resolvedDuel, speed, dispatchAction]);
+  }, [
+    gameState,
+    currentActorIndex,
+    showPhaseTransition,
+    resolvedDuel,
+    speedTiming.botDelayMs,
+    settings.difficulty,
+    dispatchAction,
+  ]);
 
   const humanIndex = 0;
 
@@ -182,6 +270,11 @@ export default function App() {
   const humanCanPickUp = useMemo<boolean>(() => {
     if (!gameState || showPhaseTransition) return false;
     return canPickUpPile(gameState, humanIndex);
+  }, [gameState, showPhaseTransition]);
+
+  const humanIsEndPlayer = useMemo<boolean>(() => {
+    if (!gameState || showPhaseTransition) return false;
+    return isEndPlayerTurn(gameState, humanIndex);
   }, [gameState, showPhaseTransition]);
 
   const handleHumanPlayCard = useCallback(
@@ -214,8 +307,8 @@ export default function App() {
     }
   }, [gameState, showPhaseTransition, dispatchAction]);
 
-  if (!gameState) {
-    return <StartScreen defaultPlayerCount={playerCount} onStart={startNewGame} />;
+  if (!gameState || !matchState) {
+    return <StartScreen initialSettings={settings} onStart={startNewMatch} />;
   }
 
   const humanPlayer = gameState.players[humanIndex]!;
@@ -239,6 +332,7 @@ export default function App() {
       isDefender={gameState.phase === 'preGame' && defenderIndex === bot.index}
       isTrompOwner={trompOwnerIndex === bot.index}
       trumpSuit={trumpSuit}
+      totalSkott={matchState.standings[bot.index]?.totalSkott}
       compact={compact}
     />
   );
@@ -247,14 +341,31 @@ export default function App() {
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#04130e] text-slate-100">
       <PhaseBanner
         state={gameState}
+        match={matchState}
+        difficulty={settings.difficulty}
         speed={speed}
-        onToggleSpeed={() => setSpeed((s) => (s === 'normal' ? 'fast' : 'normal'))}
+        onChangeSpeed={setSpeed}
         showLog={showLog}
         onToggleLog={() => setShowLog((v) => !v)}
         onNewGame={returnToStartScreen}
       />
 
       <div className="flex-1 min-h-0 flex relative overflow-hidden">
+        {/* Safe Player Floating Toast Banner */}
+        {safeToast && (
+          <div
+            key={safeToast.id}
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full bg-emerald-500/95 text-slate-950 font-extrabold text-xs sm:text-sm shadow-2xl shadow-emerald-500/40 border-2 border-emerald-200 flex items-center gap-2"
+          >
+            <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-slate-950 text-emerald-300 text-xs font-black">
+              ✓
+            </span>
+            <span>{safeToast.message}</span>
+          </div>
+        )}
+
         {/* Main Emerald Felt Table */}
         <main className="flex-1 min-w-0 felt-table overflow-y-auto flex flex-col justify-between p-3 sm:p-4 lg:p-5 gap-3 sm:gap-4">
           {/* Mobile / Tablet Bot Strip (< lg) */}
@@ -280,6 +391,8 @@ export default function App() {
                 state={gameState}
                 resolvedDuel={resolvedDuel}
                 roundBanner={roundBanner}
+                isHumanEndPlayer={humanIsEndPlayer}
+                humanHasLegalPlay={legalCardIds.size > 0}
               />
             </div>
 
@@ -296,10 +409,12 @@ export default function App() {
               player={humanPlayer}
               phase={gameState.phase}
               isHumanTurn={isHumanTurn}
+              isEndPlayer={humanIsEndPlayer}
               isAttacker={gameState.phase === 'preGame' && attackerIndex === humanIndex}
               isDefender={gameState.phase === 'preGame' && defenderIndex === humanIndex}
               isTrompOwner={trompOwnerIndex === humanIndex}
               trumpSuit={trumpSuit}
+              totalSkott={matchState.standings[humanIndex]?.totalSkott}
               legalCardIds={legalCardIds}
               canPickUp={humanCanPickUp}
               activePileCount={gameState.mainGame?.activePile.length ?? 0}
@@ -331,11 +446,13 @@ export default function App() {
         />
       )}
 
-      {/* Game Over Modal */}
+      {/* Game Over / Match Leaderboard Modal */}
       {gameState.phase === 'gameOver' && (
         <GameOverModal
           state={gameState}
-          onPlayAgain={() => startNewGame(playerCount)}
+          match={matchState}
+          onNextGame={startNextMatchGame}
+          onPlayAgain={() => startNewMatch(settings)}
           onChangeSettings={returnToStartScreen}
         />
       )}

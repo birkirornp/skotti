@@ -6,10 +6,12 @@ interface PlayerHandProps {
   player: Player;
   phase: GamePhase;
   isHumanTurn: boolean;
+  isEndPlayer: boolean;
   isAttacker: boolean;
   isDefender: boolean;
   isTrompOwner: boolean;
   trumpSuit: Suit | null;
+  totalSkott?: number;
   legalCardIds: ReadonlySet<string>;
   canPickUp: boolean;
   activePileCount: number;
@@ -28,18 +30,18 @@ export function PlayerHand({
   player,
   phase,
   isHumanTurn,
+  isEndPlayer,
   isAttacker,
   isDefender,
   isTrompOwner,
   trumpSuit,
+  totalSkott,
   legalCardIds,
   canPickUp,
   activePileCount,
   onPlayCard,
   onPickUpPile,
 }: PlayerHandProps) {
-  // Sort Phase 2 hand neatly by suit (putting trump suit at the far right) and rank.
-  // Keep Phase 1 hand in natural draw order (only 3 cards).
   const displayCards = useMemo<readonly Card[]>(() => {
     if (phase !== 'mainGame' || !trumpSuit) {
       return player.hand;
@@ -55,9 +57,9 @@ export function PlayerHand({
 
   const hasLegalPlay = legalCardIds.size > 0;
   const isMandatoryPickup = phase === 'mainGame' && isHumanTurn && canPickUp && !hasLegalPlay;
+  const showEndPlayerAlert = phase === 'mainGame' && isHumanTurn && isEndPlayer;
   const trumpSymbol = trumpSuit ? SUIT_META[trumpSuit].symbol : null;
 
-  // Compact overlap when holding many cards in Phase 2
   const overlapClass =
     displayCards.length > 14
       ? '-space-x-9 sm:-space-x-8'
@@ -92,12 +94,34 @@ export function PlayerHand({
     <section
       className={`w-full rounded-2xl border backdrop-blur-md transition-all duration-200 px-3 sm:px-5 py-3 ${
         player.isOut
-          ? 'bg-emerald-950/65 border-emerald-400/45'
-          : isHumanTurn
-            ? 'bg-slate-950/85 border-amber-400 shadow-[0_0_30px_rgba(251,191,36,0.28)]'
-            : 'bg-slate-950/75 border-emerald-500/20'
+          ? 'bg-slate-900/55 border-slate-600/60 opacity-85'
+          : showEndPlayerAlert && hasLegalPlay
+            ? 'bg-slate-950/90 border-emerald-400 shadow-[0_0_32px_rgba(52,211,153,0.35)] ring-1 ring-emerald-300/60'
+            : isHumanTurn
+              ? 'bg-slate-950/85 border-amber-400 shadow-[0_0_30px_rgba(251,191,36,0.28)]'
+              : 'bg-slate-950/75 border-emerald-500/20'
       }`}
     >
+      {/* Prominent End Player Alert Banner */}
+      {showEndPlayerAlert && (
+        <div
+          className={`mb-2.5 px-3.5 py-2 rounded-xl border flex flex-wrap items-center justify-center gap-2 text-center text-xs sm:text-sm font-extrabold ${
+            hasLegalPlay
+              ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-100 shadow-inner'
+              : 'bg-rose-500/20 border-rose-400/50 text-rose-100'
+          }`}
+        >
+          <span className="px-2 py-0.5 rounded-md text-[10px] uppercase tracking-widest bg-emerald-400 text-slate-950 font-black">
+            End Player
+          </span>
+          <span>
+            {hasLegalPlay
+              ? 'You are the End Player — playing a legal card discards the pile & gives you the lead!'
+              : 'You are the End Player, but have no legal beat — you must pick up the pile.'}
+          </span>
+        </div>
+      )}
+
       {/* Header row: Human badges + Prompt + Pick Up button */}
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
@@ -110,8 +134,8 @@ export function PlayerHand({
           )}
 
           {player.isOut && (
-            <span className="px-2.5 py-0.5 rounded-full text-xs font-extrabold uppercase tracking-wide bg-emerald-400/20 text-emerald-200 border border-emerald-400/50">
-              Safe!
+            <span className="px-2.5 py-0.5 rounded-md text-xs font-black uppercase tracking-widest bg-emerald-500/25 text-emerald-200 border border-emerald-400/60">
+              SAFE
             </span>
           )}
 
@@ -142,11 +166,17 @@ export function PlayerHand({
               Main Pile: <strong className="text-emerald-100">{player.mainGamePile.length}</strong>
             </span>
           )}
+
+          {totalSkott !== undefined && totalSkott > 0 && (
+            <span className="px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-200 border border-rose-400/35 text-xs font-bold tabular-nums">
+              Match Skott: {totalSkott}
+            </span>
+          )}
         </div>
 
         {/* Right: Turn prompt + Pick Up Pile CTA */}
         <div className="flex flex-wrap items-center gap-2.5">
-          {turnPrompt && (
+          {turnPrompt && !showEndPlayerAlert && (
             <span
               className={`text-xs font-medium ${
                 isHumanTurn ? 'text-amber-200' : 'text-slate-400'
@@ -201,9 +231,9 @@ export function PlayerHand({
             })}
           </div>
         ) : (
-          <div className="h-24 flex items-center justify-center text-sm text-emerald-200/70 italic">
+          <div className="h-24 flex items-center justify-center text-sm text-emerald-200/75 italic">
             {player.isOut
-              ? 'Safe! Watching remaining players finish the game...'
+              ? '✓ SAFE! Watching remaining players finish the game...'
               : 'Your hand is empty.'}
           </div>
         )}

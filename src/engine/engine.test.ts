@@ -18,12 +18,18 @@ import {
   canBeatCard,
   canPickUpPile,
   getLegalMainGameCards,
+  isEndPlayerTurn,
 } from './mainGame';
 import {
   chooseBotAction,
   chooseMainGameAction,
   choosePreGameAction,
 } from './ai';
+import {
+  createMatchState,
+  getSortedStandings,
+  recordMatchGameResult,
+} from './match';
 
 /**
  * Deterministic PRNG (Mulberry32) for reproducible simulation tests.
@@ -1005,5 +1011,174 @@ describe('AI Bot Decisions & Full End-to-End Simulations', () => {
     const deck = createDeck();
     expect(deck).toHaveLength(52);
     expect(new Set(deck.map((c) => c.id)).size).toBe(52);
+  });
+
+  it('isEndPlayerTurn detects the final player in the current circle accurately', () => {
+    const state = buildMainGameState({
+      hands: [
+        [createCard('clubs', 4), createCard('diamonds', 2)],
+        [createCard('clubs', 7), createCard('diamonds', 3)],
+        [createCard('clubs', 10), createCard('diamonds', 4)],
+      ],
+      trumpSuit: 'hearts',
+      starterIndex: 0,
+    });
+
+    // Pile empty: nobody is End Player yet
+    expect(isEndPlayerTurn(state, 0)).toBe(false);
+
+    // After P0 leads (1 card of 3): P1 is NOT End Player
+    let next = applyMainGameAction(state, {
+      type: 'MAIN_PLAY_CARD',
+      playerIndex: 0,
+      cardId: createCard('clubs', 4).id,
+    });
+    expect(isEndPlayerTurn(next, 1)).toBe(false);
+    expect(isEndPlayerTurn(next, 2)).toBe(false);
+
+    // After P1 plays (2 cards of 3): P2 IS the End Player!
+    next = applyMainGameAction(next, {
+      type: 'MAIN_PLAY_CARD',
+      playerIndex: 1,
+      cardId: createCard('clubs', 7).id,
+    });
+    expect(isEndPlayerTurn(next, 2)).toBe(true);
+    expect(isEndPlayerTurn(next, 1)).toBe(false);
+  });
+
+  it('AI difficulties differentiate Easy, Normal, and Hard behavior', () => {
+    // Mid-round: P1 only has J♥ (high trump) vs Q♠, with 4 cards in hand and opponents comfortable
+    const midRound = buildMainGameState({
+      hands: [
+        [createCard('spades', 12), createCard('clubs', 3), createCard('clubs', 4), createCard('clubs', 5)],
+        [createCard('hearts', 11), createCard('diamonds', 2), createCard('diamonds', 5), createCard('clubs', 6)],
+        [createCard('diamonds', 7), createCard('diamonds', 8), createCard('diamonds', 9)],
+      ],
+      trumpSuit: 'hearts',
+      starterIndex: 0,
+    });
+    const afterLead = applyMainGameAction(midRound, {
+      type: 'MAIN_PLAY_CARD',
+      playerIndex: 0,
+      cardId: createCard('spades', 12).id,
+    });
+
+    // Easy plays the legal card casually without protecting J♥
+    expect(chooseMainGameAction(afterLead, 1, 'easy', createSeededRng(1)).type).toBe('MAIN_PLAY_CARD');
+    // Hard protects J♥ mid-round via smart voluntary pickup
+    expect(chooseMainGameAction(afterLead, 1, 'hard', createSeededRng(1)).type).toBe('MAIN_PICK_UP');
+
+    // Now make P2 the End Player with only A♥ (highest trump) — Hard MUST prioritize closing the circle ("An End")!
+    const afterP1 = applyMainGameAction(afterLead, {
+      type: 'MAIN_PLAY_CARD',
+      playerIndex: 1,
+      cardId: createCard('hearts', 11).id,
+    });
+    const endState = buildMainGameState({
+      hands: [
+        [createCard('clubs', 3), createCard('clubs', 4), createCard('clubs', 5)],
+        [createCard('diamonds', 2), createCard('diamonds', 5), createCard('clubs', 6)],
+        [createCard('hearts', 14), createCard('diamonds', 7), createCard('diamonds', 8), createCard('diamonds', 9)],
+      ],
+      trumpSuit: 'hearts',
+      starterIndex: 0,
+      currentPlayerIndex: 2,
+      roundActivePlayerCount: 3,
+      activePile: [...afterP1.mainGame!.activePile],
+    });
+
+    expect(isEndPlayerTurn(endState, 2)).toBe(true);
+    const hardEndAction = chooseMainGameAction(endState, 2, 'hard', createSeededRng(1));
+    expect(hardEndAction).toEqual({
+      type: 'MAIN_PLAY_CARD',
+      playerIndex: 2,
+      cardId: createCard('hearts', 14).id,
+    });
+  });
+
+  it('simulates complete bot-only games cleanly across easy, normal, and hard difficulties', () => {
+    for (const difficulty of ['easy', 'normal', 'hard'] as const) {
+      const rng = createSeededRng(difficulty === 'easy' ? 11 : difficulty === 'normal' ? 22 : 33);
+      let state = createInitialGameState({
+        playerCount: 5,
+        humanIndex: -1,
+        rng,
+      });
+
+      let steps = 0;
+      while (state.phase !== 'gameOver' && steps < 2500) {
+        assert52CardConservation(state);
+        const action = chooseBotAction(state, undefined, difficulty, rng);
+        state =
+          action.type === 'PREGAME_PLAY_CARD'
+            ? applyPreGameAction(state, action)
+            : applyMainGameAction(state, action);
+        steps++;
+      }
+
+      expect(state.phase).toBe('gameOver');
+      expect(steps).toBeLessThan(2500);
+      expect(state.gameOver?.skottCount).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('Match Modes & Cumulative Skott Leaderboard', () => {
+  const samplePlayers = [
+    { index: 0, name: 'You', isHuman: true },
+    { index: 1, name: 'Alice', isHuman: false },
+    { index: 2, name: 'Bob', isHuman: false },
+  ];
+
+  it('Single Game mode ends immediately after 1 game', () => {
+    const match = createMatchState({ mode: 'single' }, samplePlayers);
+    expect(match.isMatchOver).toBe(false);
+
+    const after = recordMatchGameResult(match, 1, 6);
+    expect(after.isMatchOver).toBe(true);
+    expect(after.gamesCompleted).toBe(1);
+    expect(after.standings[1]!.totalSkott).toBe(6);
+    expect(after.standings[1]!.lastGameSkott).toBe(6);
+    expect(after.matchLoserIndices).toEqual([1]);
+    expect(after.matchWinnerIndices).toEqual([0, 2]);
+  });
+
+  it('Best of X Games tracks cumulative Skott and crowns lowest total Skott winner', () => {
+    let match = createMatchState({ mode: 'bestOf', targetGames: 3 }, samplePlayers);
+
+    match = recordMatchGameResult(match, 1, 5); // Alice: 5
+    expect(match.isMatchOver).toBe(false);
+    expect(match.gamesCompleted).toBe(1);
+
+    match = recordMatchGameResult(match, 2, 8); // Bob: 8
+    expect(match.isMatchOver).toBe(false);
+    expect(match.standings[1]!.lastGameSkott).toBe(0);
+    expect(match.standings[2]!.lastGameSkott).toBe(8);
+
+    match = recordMatchGameResult(match, 1, 4); // Alice: 9 total, You: 0, Bob: 8
+    expect(match.isMatchOver).toBe(true);
+    expect(match.gamesCompleted).toBe(3);
+    expect(match.matchWinnerIndices).toEqual([0]); // You (0 Skott)
+    expect(match.matchLoserIndices).toEqual([1]); // Alice (9 Skott)
+
+    const sorted = getSortedStandings(match);
+    expect(sorted.map((s) => s.index)).toEqual([0, 2, 1]);
+  });
+
+  it('First to X Skott Loses ends as soon as any player reaches or exceeds the limit', () => {
+    let match = createMatchState({ mode: 'firstToSkott', skottLimit: 12 }, samplePlayers);
+
+    match = recordMatchGameResult(match, 2, 7); // Bob: 7 (< 12)
+    expect(match.isMatchOver).toBe(false);
+
+    match = recordMatchGameResult(match, 0, 4); // You: 4 (< 12)
+    expect(match.isMatchOver).toBe(false);
+
+    match = recordMatchGameResult(match, 2, 6); // Bob: 13 (>= 12!) -> Match Over!
+    expect(match.isMatchOver).toBe(true);
+    expect(match.matchLoserIndices).toEqual([2]);
+    expect(match.matchWinnerIndices).toEqual([1]); // Alice (0 Skott)
+
+    expect(() => recordMatchGameResult(match, 0, 2)).toThrow();
   });
 });

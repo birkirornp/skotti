@@ -13,9 +13,17 @@ interface CenterArenaProps {
   state: GameState;
   resolvedDuel: ResolvedDuelSnapshot | null;
   roundBanner: string | null;
+  isHumanEndPlayer: boolean;
+  humanHasLegalPlay: boolean;
 }
 
-export function CenterArena({ state, resolvedDuel, roundBanner }: CenterArenaProps) {
+export function CenterArena({
+  state,
+  resolvedDuel,
+  roundBanner,
+  isHumanEndPlayer,
+  humanHasLegalPlay,
+}: CenterArenaProps) {
   if (state.phase === 'preGame' && state.preGame) {
     const { deck, trompOwnerIndex, duel } = state.preGame;
 
@@ -182,14 +190,21 @@ export function CenterArena({ state, resolvedDuel, roundBanner }: CenterArenaPro
       state.mainGame;
     const trumpMeta = SUIT_META[trumpSuit];
     const currentName = state.players[currentPlayerIndex]?.name ?? 'Player';
+    const remainingActiveCount = state.players.filter((p) => !p.isOut).length;
 
     const topEntry = activePile.length > 0 ? activePile[activePile.length - 1]! : null;
     const previousEntries = activePile.length > 1 ? activePile.slice(0, -1).slice(-5) : [];
 
     return (
-      <div className="w-full max-w-2xl mx-auto rounded-3xl bg-emerald-950/55 border border-emerald-400/20 shadow-inner shadow-black/40 px-4 sm:px-6 py-4 sm:py-5">
+      <div
+        className={`w-full max-w-2xl mx-auto rounded-3xl border shadow-inner shadow-black/40 px-4 sm:px-6 py-4 sm:py-5 transition-colors duration-200 ${
+          isHumanEndPlayer && humanHasLegalPlay
+            ? 'bg-emerald-950/70 border-emerald-400/60 shadow-[0_0_28px_rgba(52,211,153,0.22)]'
+            : 'bg-emerald-950/55 border-emerald-400/20'
+        }`}
+      >
         {/* Top status pills */}
-        <div className="flex flex-wrap items-center justify-center gap-2 mb-4">
+        <div className="flex flex-wrap items-center justify-center gap-2 mb-3">
           <span
             className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold border ${trumpMeta.badgeClass}`}
           >
@@ -197,14 +212,44 @@ export function CenterArena({ state, resolvedDuel, roundBanner }: CenterArenaPro
             <span>Trump: {trumpMeta.label}</span>
           </span>
 
-          <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-900/80 text-emerald-200 border border-emerald-500/30 tabular-nums">
+          <span
+            className={`px-2.5 py-1 rounded-full text-xs font-semibold border tabular-nums ${
+              isHumanEndPlayer
+                ? 'bg-emerald-500/25 text-emerald-100 border-emerald-300/60 font-extrabold'
+                : 'bg-slate-900/80 text-emerald-200 border-emerald-500/30'
+            }`}
+          >
             Circle: <strong>{activePile.length}</strong> / {roundActivePlayerCount}
+          </span>
+
+          <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-900/80 text-slate-200 border border-slate-700 tabular-nums">
+            Active: <strong className="text-emerald-300">{remainingActiveCount}</strong>
           </span>
 
           <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-900/80 text-slate-300 border border-slate-700 tabular-nums">
             Discarded: <strong className="text-white">{discardPile.length}</strong>
           </span>
         </div>
+
+        {/* Center-pile End Player Badge */}
+        {isHumanEndPlayer && (
+          <div className="mb-3 flex justify-center">
+            <span
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold border ${
+                humanHasLegalPlay
+                  ? 'bg-emerald-400 text-slate-950 border-emerald-200 shadow-lg shadow-emerald-400/25 animate-pulse'
+                  : 'bg-rose-500/25 text-rose-100 border-rose-400/50'
+              }`}
+            >
+              <span>★</span>
+              <span>
+                {humanHasLegalPlay
+                  ? 'End Player — Play a card to close the circle & discard!'
+                  : 'End Player — No legal beat (must pick up)'}
+              </span>
+            </span>
+          </div>
+        )}
 
         {/* Center Active Pile + Discard stack */}
         <div className="flex items-center justify-center gap-6 sm:gap-10 min-h-[9rem]">
@@ -259,7 +304,9 @@ export function CenterArena({ state, resolvedDuel, roundBanner }: CenterArenaPro
                     {state.players[topEntry.playerIndex]?.name}
                   </strong>
                   {' · '}
-                  <span>{activePile.length} card{activePile.length === 1 ? '' : 's'} in pile</span>
+                  <span>
+                    {activePile.length} card{activePile.length === 1 ? '' : 's'} in pile
+                  </span>
                 </>
               ) : (
                 <span>New round — any card may lead</span>

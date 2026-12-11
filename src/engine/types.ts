@@ -103,6 +103,34 @@ export type MainGameAction = MainGamePlayCardAction | MainGamePickUpAction;
 
 export type GameAction = PreGameAction | MainGameAction;
 
+export type AIDifficulty = 'easy' | 'normal' | 'hard';
+
+export type MatchModeType = 'single' | 'bestOf' | 'firstToSkott';
+
+export interface MatchConfig {
+  readonly mode: MatchModeType;
+  readonly targetGames?: number; // Used for 'bestOf' (default 5)
+  readonly skottLimit?: number; // Used for 'firstToSkott' (default 15)
+}
+
+export interface MatchPlayerStanding {
+  readonly index: number;
+  readonly name: string;
+  readonly isHuman: boolean;
+  readonly totalSkott: number;
+  readonly lastGameSkott: number;
+  readonly gamesLost: number;
+}
+
+export interface MatchState {
+  readonly config: MatchConfig;
+  readonly gamesCompleted: number;
+  readonly standings: readonly MatchPlayerStanding[];
+  readonly isMatchOver: boolean;
+  readonly matchWinnerIndices: readonly number[];
+  readonly matchLoserIndices: readonly number[];
+}
+
 export interface GameConfig {
   readonly playerCount?: number; // 3–7, default 5
   readonly humanIndex?: number; // default 0
